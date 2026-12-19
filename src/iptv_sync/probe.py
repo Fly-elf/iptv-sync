@@ -1,0 +1,57 @@
+import asyncio
+import ssl
+from collections import defaultdict
+from urllib.parse import urlsplit
+
+import aiohttp
+import certifi
+
+
+async def probe(targets: list[tuple[str, str]], per_host: int = 2, limit: int = 64, timeout: float = 10,
+                retry_delay: float = 5) -> list[bool]:
+    """Reachability (HTTP < 400) of each (url, user_agent), checked concurrently.
+
+    At most `per_host` requests per hostname and `limit` overall run at once (shared servers throttle bursts of new
+    connections). A connect timeout on a host that has not answered yet in the pass marks it dead: its queued URLs
+    fail without waiting. Network errors get a second pass after `retry_delay`, HTTP errors are final. Certificates are
+    verified against certifi, as streamlink (requests) does.
+
+    Example: asyncio.run(probe([("https://…/index.m3u8", "VLC/3.0")])) -> [True]
+    """
+    result: dict[int, bool | None] = {}
+    tls = ssl.create_default_context(cafile=certifi.where())
+    async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=0, ssl=tls),
+                                     timeout=aiohttp.ClientTimeout(connect=timeout, sock_read=timeout)) as session:
+        await _pass(session, targets, range(len(targets)), result, per_host, limit)
+        if retry := [i for i, ok in result.items() if ok is None]:
+            await asyncio.sleep(retry_delay)
+            await _pass(session, targets, retry, result, per_host, limit)
+    return [bool(result[i]) for i in range(len(targets))]
+
+
+async def _pass(session, targets, todo, result, per_host, limit):
+    hosts = defaultdict(lambda: asyncio.Semaphore(per_host))
+    overall = asyncio.Semaphore(limit)
+    dead, alive = set(), set()
+
+    async def check(i):
+        url, ua = targets[i]
+        host = urlsplit(url).hostname
+        async with hosts[host], overall:
+            if host in dead:
+                result[i] = None
+                return
+            try:
+                async with session.get(url, headers={"User-Agent": ua, "Range": "bytes=0-2047"}) as r:
+                    alive.add(host)
+                    result[i] = r.status < 400
+            except aiohttp.ConnectionTimeoutError:
+                if host not in alive:
+                    dead.add(host)
+                result[i] = None
+            except Exception:  # noqa: BLE001 - any failure is just "unreachable", never abort the TaskGroup
+                result[i] = None
+
+    async with asyncio.TaskGroup() as tg:
+        for i in todo:
+            tg.create_task(check(i))

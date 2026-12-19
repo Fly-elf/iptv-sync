@@ -1,0 +1,6 @@
+.venv
+.git
+.ruff_cache
+**/__pycache__
+*.m3u8
+Dockerfile

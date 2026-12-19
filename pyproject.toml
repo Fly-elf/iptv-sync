@@ -1,0 +1,26 @@
+[project]
+name = "iptv-sync"
+version = "0.1.0"
+description = "Sync Dispatcharr channels with IPTV playlists and probe stream reachability"
+readme = "README.md"
+authors = [
+    { name = "Fly", email = "78255474+Fly-elf@users.noreply.github.com" }
+]
+requires-python = ">=3.15"
+dependencies = [
+    "aiohttp>=3.14.5",
+    "certifi>=2026.10.23",
+]
+
+[project.scripts]
+dispatcharr-sync = "iptv_sync.dispatcharr_sync:main"
+build-italy-dvbt = "iptv_sync.build_italy_dvbt:main"
+
+[build-system]
+requires = ["uv_build>=0.13.8,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "ruff>=0.17.5",
+]
