@@ -16,7 +16,6 @@ dependencies = [
 
 [project.scripts]
 dispatcharr-sync = "iptv_sync.dispatcharr_sync:main"
-build-italy-dvbt = "iptv_sync.build_italy_dvbt:main"
 
 [build-system]
 requires = ["uv_build>=0.13.8,<0.14.0"]
@@ -36,3 +35,7 @@ extend-select = ["D", "I", "N"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
+
+[tool.pytest.ini_options]
+addopts = "-m 'not integration'"
+markers = ["integration: run against a disposable Dispatcharr container"]

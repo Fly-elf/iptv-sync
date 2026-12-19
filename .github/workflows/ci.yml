@@ -18,6 +18,8 @@ jobs:
       - run: uv sync --locked
       - run: uv run --locked ruff check
       - run: uv run --locked pytest
+      - run: uv run --locked pytest -m integration
+        timeout-minutes: 25
 
   image:
     if: startsWith(github.ref, 'refs/tags/v')

@@ -41,7 +41,11 @@ async def _pass(session, targets, todo, result, per_host, limit):
 
     async def check(i):
         url, ua = targets[i]
-        host = urlsplit(url).hostname
+        try:
+            host = urlsplit(url).hostname
+        except ValueError:
+            result[i] = False
+            return
         async with hosts[host], overall:
             if host in dead:
                 result[i] = None

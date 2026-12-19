@@ -85,7 +85,10 @@ def test_refused_login_exits_once_without_echoing_credentials(dispatcharr, tmp_p
     """Emit one safe stderr line and exit 1 after the first refused login."""
     url, requests = dispatcharr((200, {"superuser_exists": True}), (401, {"detail": PASSWORD}))
     playlists = tmp_path / "playlists.toml"
-    playlists.write_text('[[playlist]]\nname = "Test"\n', encoding="utf-8")
+    playlists.write_text(
+        '[[playlist]]\nname = "Test"\nenabled = true\nuser_agent = "UA"\nfirst_number = 1\nm3u = "http://example.test"\n',
+        encoding="utf-8",
+    )
     result = subprocess.run(
         [sys.executable, "-c", "from iptv_sync.dispatcharr_sync import main; main()"],
         env={**os.environ, "DISPATCHARR_URL": url, "IPTV_PLAYLISTS": str(playlists)},
@@ -96,7 +99,7 @@ def test_refused_login_exits_once_without_echoing_credentials(dispatcharr, tmp_p
     )
     assert result.returncode == 1
     assert result.stdout == ""
-    assert result.stderr == "Dispatcharr login failed (HTTP 401)\n"
+    assert result.stderr == "Dispatcharr API POST /api/accounts/token/: HTTP 401\n"
     assert _routes(requests) == [("GET", INITIALIZE), ("POST", TOKEN)]
 
 
@@ -133,7 +136,9 @@ def test_repeated_401_fails_without_another_login(dispatcharr, monkeypatch: pyte
         (401, {"detail": "renewed-token"}),
     )
     _connect(url, monkeypatch)
-    with pytest.raises(SystemExit, match=r"^Dispatcharr API GET: HTTP 401$"):
+    with pytest.raises(
+        SystemExit, match=r'^Dispatcharr API GET /api/core/settings/: HTTP 401: {"detail": "\[redacted\]"}$'
+    ):
         sync.api("GET", SETTINGS, base=url)
     assert _routes(requests) == [
         ("GET", INITIALIZE),
@@ -168,6 +173,35 @@ def test_retries_startup_502(dispatcharr, monkeypatch: pytest.MonkeyPatch) -> No
 def test_readiness_4xx_is_final(dispatcharr, monkeypatch: pytest.MonkeyPatch) -> None:
     """Fail the readiness check on a 4xx without retrying."""
     url, requests = dispatcharr((403, {"detail": PASSWORD}))
-    with pytest.raises(SystemExit, match=r"^Dispatcharr readiness check failed \(HTTP 403\)$"):
+    with pytest.raises(SystemExit, match=r"^Dispatcharr API GET /api/accounts/initialize-superuser/: HTTP 403$"):
         _connect(url, monkeypatch)
     assert _routes(requests) == [("GET", INITIALIZE)]
+
+
+@pytest.mark.parametrize("status", [200, 400, 503])
+def test_response_excerpt(dispatcharr, monkeypatch, status):
+    """Include the operation and at most 300 characters on a single line."""
+    url, _ = dispatcharr((200, {"superuser_exists": True}), (200, {"access": "abc"}), (status, b"bad\n" + b"x" * 500))
+    _connect(url, monkeypatch)
+    with pytest.raises(SystemExit) as result:
+        sync.api("PATCH", SETTINGS, {})
+    message = str(result.value)
+    assert message.startswith(f"Dispatcharr API PATCH {SETTINGS}: HTTP {status}")
+    assert message.endswith("bad " + "x" * 296)
+    assert len(message.splitlines()) == 1
+
+
+def test_invalid_login_json_is_private(dispatcharr, monkeypatch):
+    """Hide a malformed response that echoes credentials."""
+    url, _ = dispatcharr((200, {"superuser_exists": True}), (200, PASSWORD.encode()))
+    with pytest.raises(SystemExit) as result:
+        _connect(url, monkeypatch)
+    assert str(result.value) == f"Dispatcharr API POST {TOKEN}: HTTP 200, invalid JSON"
+
+
+def test_invalid_list_response(dispatcharr, monkeypatch):
+    """Stop before applying changes when a list endpoint returns the wrong JSON shape."""
+    url, _ = dispatcharr((200, {"superuser_exists": True}), (200, {"access": "abc"}), (200, {"unexpected": True}))
+    _connect(url, monkeypatch)
+    with pytest.raises(SystemExit, match="expected a list"):
+        sync.items("/api/channels/streams/")

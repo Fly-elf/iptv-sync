@@ -12,14 +12,37 @@ clearing is enabled.
 
 Run `docker compose run --rm iptv-sync` from the existing Jellyfin Compose project to use its local build.
 
-### Commands
+### Nightly runs
 
-| Entry point        | Module                         | Purpose                                                        |
-|--------------------|--------------------------------|----------------------------------------------------------------|
-| `dispatcharr-sync` | `iptv_sync.dispatcharr_sync`   | the sync (container entry point)                               |
-| `build-italy-dvbt` | `iptv_sync.build_italy_dvbt` | Regenerates `italy_dvbt.m3u8` in the optional output directory and prints the guide URLs |
+`dispatcharr-sync` validates the whole file before contacting Dispatcharr. It skips an enabled playlist when its
+index cannot be downloaded or parsed, its M3U account reports an error, or fewer than half its probed streams
+respond. It writes one `skipped <name>: <reason>` line to stderr per failure. A failed XMLTV import only warns.
 
-Use `https://www.open-epg.com/files/italy.xml.gz` in `playlists.toml` for the Open EPG Italian guide.
+| Exit | Result |
+|------|--------|
+| 0 | Sync complete, including runs with no changes |
+| 1 | Invalid configuration, service failure or all enabled playlists skipped |
+| 2 | Some playlists skipped and the others synced |
+
+The sync checks incoming streams before refreshing accounts. It leaves skipped channels alone and keeps skipped
+streams in place on shared channels. A failed playlist alone cannot hide a shared channel. Dispatcharr manages
+its own stream expiry and background refreshes independently.
+
+### Guide matching
+
+The [Free-TV Italy example](examples/playlists.toml) lists all guide aliases. Each playlist can define its own.
+
+```toml
+[playlist.epg]
+"open-epg italy" = "https://www.open-epg.com/files/italy.xml.gz"
+
+[playlist.epg_by_id]
+"TV2000.va" = ["open-epg italy", "TV2000.it"]
+```
+
+For new or unlinked channels the sync tries `epg_by_id`, the normalised `tvg-id`, `epg_by_name`, then display names
+if `epg_match_names = true`. A missing guide ID falls through to the next rule. Both tables must name a source in
+that playlist's `epg` table. There are no built-in aliases.
 
 ### Environment
 
@@ -37,6 +60,10 @@ Set either a Dispatcharr API key or a password. Password login creates the first
 | `JELLYFIN_XMLTV_DIR` | `/jellyfin-cache/xmltv` |
 
 ## Development
+
+To check a Dispatcharr upgrade, set `VERSION` in `tests/integration/conftest.py` and run
+`uv run pytest -m integration` with Docker. This checks the API fields and channel lifecycle in a disposable
+container. The default suite uses a local HTTP fake.
 
 ```sh
 uv sync --locked

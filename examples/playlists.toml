@@ -1,0 +1,30 @@
+[[playlist]]
+name = "Free-TV Italy"
+enabled = true
+m3u = "https://raw.githubusercontent.com/Free-TV/IPTV/refs/heads/master/playlists/playlist_italy.m3u8"
+user_agent = "rainet/4.0.5"
+first_number = 1000
+
+[playlist.epg]
+"epgshare01 IT1" = "https://epgshare01.online/epgshare01/epg_ripper_IT1.xml.gz"
+"open-epg italy" = "https://www.open-epg.com/files/italy.xml.gz"
+
+[playlist.epg_by_id]
+"GamberoRosso.it" = ["epgshare01 IT1", "Gambero.Rosso.HD.it"]
+"SuperTennis.it" = ["epgshare01 IT1", "SuperTennis.HD.it"]
+"DeejayTV.it" = ["epgshare01 IT1", "Deejay.TV.it"]
+"RadioItaliaTV.it" = ["epgshare01 IT1", "Radio.Italia.TV.HD.it"]
+"RadioFrecciaTV.it" = ["epgshare01 IT1", "RADIOFRECCIA.HD.it"]
+"LA7.Cinema.it" = ["epgshare01 IT1", "LA7.CINEMA.it"]
+# Alternative for Radio105TV.it: ["epgshare01 IT1", "Radio.105.it"]
+"Radio105TV.it" = ["open-epg italy", "Radio105.it"]
+"R101TV.it" = ["epgshare01 IT1", "R101tv.it"]
+"RaiRadio2Visual.it" = ["epgshare01 IT1", "RaiRadio2.it"]
+"Sportitalia.it" = ["epgshare01 IT1", "Sportitalia.HD.it"]
+"TV2000.va" = ["open-epg italy", "TV2000.it"]
+"AlmaTV.it" = ["open-epg italy", "AlmaTV.it"]
+"DonnaTV.it" = ["open-epg italy", "DonnaTv.it"]
+"QVC.it" = ["open-epg italy", "QVC.it"]
+"RDSSocialTV.it" = ["open-epg italy", "RdsSocialTv.it"]
+"RaiScuola.it" = ["open-epg italy", "RaiScuola.it"]
+"RadioMonteCarloTV.it" = ["open-epg italy", "RadioMonteCarlo.it"]

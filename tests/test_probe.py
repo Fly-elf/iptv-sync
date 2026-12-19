@@ -41,3 +41,9 @@ def test_probe_handles_connection_refused() -> None:
         sock.bind(("127.0.0.1", 0))
         url = f"http://127.0.0.1:{sock.getsockname()[1]}"
         assert asyncio.run(probe([(url, "Test player")], timeout=1, retry_delay=0)) == [False]
+
+
+def test_malformed_stream_url(serve) -> None:
+    """A broken IPv6 URL must not cancel other probes."""
+    good = serve(lambda _: (200, {}))
+    assert asyncio.run(probe([("http://[", "UA"), (good, "UA")], retry_delay=0)) == [False, True]
