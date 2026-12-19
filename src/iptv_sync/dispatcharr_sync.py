@@ -6,6 +6,7 @@
 - Checks each enabled index and probes its streams before refreshing. Skips failed playlists.
 - Creates a channel for each new reachable stream (number from tvg-chno when free, else from the playlist's first_number);
   same-name streams across playlists become failover streams of the existing channel.
+- Plays HLS channels whose audio is a separate playlist with ffmpeg, the others with streamlink.
 - Hides channels of disabled/invisible playlists and channels whose streams are all unreachable; unhides them when that
   changes; deletes channels left without streams.
 - Links EPG to new or unlinked channels using epg_by_id, normalised tvg-id, epg_by_name and display names.
@@ -44,9 +45,18 @@ PLAYLISTS_FILE = Path(os.environ.get("IPTV_PLAYLISTS", "/app/playlists.toml"))
 XMLTV_DIR = Path(os.environ.get("JELLYFIN_XMLTV_DIR", "/jellyfin-cache/xmltv"))
 HLS_PROFILE = (
     "Streamlink best (HLS)",
+    "streamlink",
     "--http-header User-Agent={userAgent} --ffmpeg-fout mpegts --stdout hls://{streamUrl} best",
 )
-AUTO_PROFILE = ("Streamlink best (auto)", "--ffmpeg-fout mpegts --stdout {streamUrl} best")
+AUTO_PROFILE = ("Streamlink best (auto)", "streamlink", "--ffmpeg-fout mpegts --stdout {streamUrl} best")
+# HLS with the audio in a playlist of its own: streamlink sometimes starts the two a segment apart, and a player that
+# analyses the first seconds (Jellyfin: 3) drops the late track for the whole session. ffmpeg aligns them; it also tries
+# a host's addresses in parallel. Streamlink stays the default: steadier through the ad breaks of Pluto and Samsung.
+SPLIT_PROFILE = (
+    "FFmpeg (separate audio)",
+    "ffmpeg",
+    "-user_agent {userAgent} -allowed_segment_extensions ALL -extension_picky 0 -i {streamUrl} -sn -dn -c copy -f mpegts pipe:1",
+)
 FFMPEG_PROFILE = "FFmpeg"
 KEYS = {}
 DISPATCHARR_AUTH: DispatcharrAuth
@@ -200,8 +210,10 @@ def name_key(s: str) -> str:
     return norm(re.sub(r"^it:\s*|\bitaly\b", "", s.lower().replace("`", "'")))
 
 
-def profile_for(url: str, profiles: dict[str, int]) -> int | None:
+def profile_for(url: str, profiles: dict[str, int], separate_audio: bool = False) -> int | None:
     """Pick a stream profile override for the URL, if one applies."""
+    if separate_audio:
+        return profiles[SPLIT_PROFILE[0]]
     if re.search(r"youtu|twitch\.tv|\.mpd", url):
         return profiles[AUTO_PROFILE[0]]
     if re.search(r"\.(mp4|wmv)$", url):
@@ -228,8 +240,8 @@ def prune(playlists: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
 
 
 def _settings():
-    for name, params in (HLS_PROFILE, AUTO_PROFILE):
-        ensure("/api/core/streamprofiles/", name, {"command": "streamlink", "parameters": params, "is_active": True})
+    for name, command, params in (HLS_PROFILE, AUTO_PROFILE, SPLIT_PROFILE):
+        ensure("/api/core/streamprofiles/", name, {"command": command, "parameters": params, "is_active": True})
     profiles = {p["name"]: p["id"] for p in items("/api/core/streamprofiles/")}
     setting("stream_settings", default_stream_profile=profiles[HLS_PROFILE[0]])
     setting("system_settings", time_zone="Europe/Rome", preferred_region="it")
@@ -296,7 +308,7 @@ def _prepare(playlists):
     results = dict(zip(targets, asyncio.run(probe(targets)))) if targets else {}
     for p in _active(playlists):
         if p["probe"]:
-            _check_targets(p, [results[url, p["user_agent"]] for url in p.pop("urls")])
+            _check_targets(p, [results[url, p["user_agent"]].ok for url in p.pop("urls")])
     return results
 
 
@@ -416,13 +428,14 @@ def _probe(playlists, results):
     missing = [t for t in targets.values() if t not in results]
     if missing:
         results.update(zip(missing, asyncio.run(probe(missing))))
-    up = {sid: results[targets[sid]] if sid in targets else True for sid in streams}
+    up = {sid: results[targets[sid]].ok if sid in targets else True for sid in streams}
+    separate = {sid for sid, target in targets.items() if results[target].separate_audio}
     for p in active:
         if p["probe"]:
             reachable = [up[sid] for sid in targets if owners[sid] is p]
             print(f"{p['name']}: {sum(reachable)}/{len(reachable)} streams reachable")
             _check_targets(p, reachable)
-    return streams, owners, up
+    return streams, owners, up, separate
 
 
 @dataclass
@@ -471,7 +484,7 @@ def _merge(channels, stream_rank, protected, changes):
             )
 
 
-def _create(s, p, name, used_numbers, profiles):
+def _create(s, p, name, used_numbers):
     try:
         number = float(s.get("stream_chno") or "")
     except ValueError:
@@ -486,12 +499,21 @@ def _create(s, p, name, used_numbers, profiles):
         {"stream_id": s["id"], "channel_number": number, "name": name},
     )
     used_numbers.add(number)
-    if (pid := profile_for(s["url"], profiles)) is not None:
-        ch = api("PATCH", f"/api/channels/channels/{ch['id']}/", {"stream_profile_id": pid})
     return ch
 
 
-def _channels(streams, owners, up, profiles, changes):
+def _profiles(channels, streams, owners, up, separate, profiles):
+    """Give each channel the profile its first working stream needs: a provider can change how it publishes one."""
+    for ch in channels:
+        main = next((sid for sid in ch["streams"] if sid in owners and "failure" not in owners[sid] and up[sid]), None)
+        if main is None:
+            continue
+        pid = profile_for(streams[main]["url"], profiles, main in separate)
+        if pid != ch["stream_profile_id"]:
+            api("PATCH", f"/api/channels/channels/{ch['id']}/", {"stream_profile_id": pid})
+
+
+def _channels(streams, owners, up, changes):
     def stream_rank(sid):
         return owners[sid]["priority"] if sid in owners else float("inf")
 
@@ -513,7 +535,7 @@ def _channels(streams, owners, up, profiles, changes):
             ch.setdefault("added", []).append(s["id"])
             changes.failover.append(f"{name} [{p['name']}]")
             continue
-        ch = _create(s, p, name, used_numbers, profiles)
+        ch = _create(s, p, name, used_numbers)
         ch["new"] = True
         channels.append(ch)
         by_key[merge_key(name)] = ch
@@ -659,13 +681,14 @@ def main() -> None:
     removed, sources = prune(playlists)
     epg_ids = _accounts(playlists)
     _refresh(_active(playlists), epg_ids)
-    streams, owners, up = _probe(playlists, results)
+    streams, owners, up, separate = _probe(playlists, results)
     active = _active(playlists)
     failed = any("failure" in p for p in playlists)
     if failed and not active:
         _finish(playlists)
     changes = _Changes()
-    channels = _channels(streams, owners, up, profiles, changes)
+    channels = _channels(streams, owners, up, changes)
+    _profiles(channels, streams, owners, up, separate, profiles)
     _visibility(channels, owners, up, playlists, changes)
     _guide(channels, epg_ids, active, changes)
     _report(playlists, channels, owners, changes, removed, sources)

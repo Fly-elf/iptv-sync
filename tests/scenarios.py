@@ -81,6 +81,20 @@ class RunScenarios:
         assert {k: c["id"] for k, c in again.items()} == {k: c["id"] for k, c in channels.items()}
         assert site.writes == []
 
+    def test_separate_audio_profile(self, site):
+        """Use ffmpeg for a channel with separate audio, also when its provider changes format later."""
+        a = site.playlist("One", NEWS, SPORT)
+        split = b'#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="it",URI="a.m3u8"\n'
+        site.files["/One/news.it.m3u8"] = split
+        rows = site.run(a)
+        ffmpeg = {p["name"]: p["id"] for p in sync.items("/api/core/streamprofiles/")}[sync.SPLIT_PROFILE[0]]
+        assert (rows["News"]["stream_profile_id"], rows["Sport"]["stream_profile_id"]) == (ffmpeg, None)
+        site.run(a)
+        assert site.writes == []
+        site.files["/One/news.it.m3u8"], site.files["/One/sport.it.m3u8"] = b"#EXTM3U\n", split
+        rows = site.run(a)
+        assert (rows["News"]["stream_profile_id"], rows["Sport"]["stream_profile_id"]) == (None, ffmpeg)
+
     def test_playlist_order(self, site):
         """Put the first playlist first, even when the fallback was imported earlier."""
         a = site.playlist("One", NEWS)
@@ -186,9 +200,9 @@ Sport = ["Guide", "other"]
         site.files["/Provider/news.it.mp4"] = b"media"
         channel = site.run(section)["News"]
         profiles = {p["name"]: p for p in sync.items("/api/core/streamprofiles/")}
-        for name, params in (sync.AUTO_PROFILE, sync.HLS_PROFILE):
+        for name, command, params in (sync.AUTO_PROFILE, sync.HLS_PROFILE, sync.SPLIT_PROFILE):
             profile = profiles[name]
-            assert profile["command"] == "streamlink" and profile["parameters"] == params and profile["is_active"]
+            assert profile["command"] == command and profile["parameters"] == params and profile["is_active"]
         assert channel["stream_profile_id"] == profiles["FFmpeg"]["id"]
         settings = {s["key"]: s for s in sync.api("GET", "/api/core/settings/")}
         assert settings["system_settings"]["value"]["time_zone"] == "Europe/Rome"

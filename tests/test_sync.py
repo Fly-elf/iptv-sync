@@ -80,5 +80,6 @@ def test_mjh_m3u(channels: dict, expected: str, monkeypatch: pytest.MonkeyPatch)
 )
 def test_profile_for(url: str, expected: int | None) -> None:
     """Select the configured profile for a stream URL, or use the default."""
-    profiles = {sync.AUTO_PROFILE[0]: 1, sync.FFMPEG_PROFILE: 2}
+    profiles = {sync.AUTO_PROFILE[0]: 1, sync.FFMPEG_PROFILE: 2, sync.SPLIT_PROFILE[0]: 3}
     assert sync.profile_for(url, profiles) == expected
+    assert sync.profile_for(url, profiles, separate_audio=True) == 3

@@ -2,11 +2,12 @@
 
 Synchronises [Dispatcharr](https://github.com/Dispatcharr/Dispatcharr) channels with `playlists.toml` and can refresh
 the Jellyfin guide. Each run refreshes playlists, probes streams and merges same-name channels with fallbacks in
-playlist order. It deletes undeclared M3U accounts and XMLTV sources, except Dispatcharr's locked `custom` account.
+playlist order. HLS channels whose audio is a separate playlist play through ffmpeg, the others through streamlink.
+It deletes undeclared M3U accounts and XMLTV sources, except Dispatcharr's locked `custom` account.
 
 ## Usage
 
-Run `ghcr.io/fly-elf/iptv-sync:0.2.0` once per sync. The image supports amd64 and arm64, an arbitrary UID and a
+Run `ghcr.io/fly-elf/iptv-sync:0.3.0` once per sync. The image supports amd64 and arm64, an arbitrary UID and a
 read-only root filesystem. Mount `playlists.toml` read-only and use a writable XMLTV cache mount if Jellyfin cache
 clearing is enabled.
 
@@ -81,4 +82,4 @@ uv run dispatcharr-sync
 ## Release
 
 Set the version in `pyproject.toml`, run `uv lock` and commit the release. Create and push a matching Git tag, such
-as `v0.2.0`. After the checks pass, GitHub Actions publishes `ghcr.io/fly-elf/iptv-sync:0.2.0`.
+as `v0.3.0`. After the checks pass, GitHub Actions publishes `ghcr.io/fly-elf/iptv-sync:0.3.0`.
