@@ -87,9 +87,14 @@ class RunScenarios:
         split = b'#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="it",URI="a.m3u8"\n'
         site.files["/One/news.it.m3u8"] = split
         rows = site.run(a)
-        ffmpeg = {p["name"]: p["id"] for p in sync.items("/api/core/streamprofiles/")}[sync.SPLIT_PROFILE[0]]
+        profiles = "/api/core/streamprofiles/"
+        name, command, params = sync.SPLIT_PROFILE
+        ffmpeg = next(p["id"] for p in sync.items(profiles) if p["name"] == name)
         assert (rows["News"]["stream_profile_id"], rows["Sport"]["stream_profile_id"]) == (ffmpeg, None)
+        sync.api("PATCH", f"{profiles}{ffmpeg}/", {"command": "ffmpeg", "parameters": "-i {streamUrl}"})
         site.run(a)
+        restored = next(p for p in sync.items(profiles) if p["id"] == ffmpeg)
+        assert (restored["command"], restored["parameters"]) == (command, params)
         assert site.writes == []
         site.files["/One/news.it.m3u8"], site.files["/One/sport.it.m3u8"] = b"#EXTM3U\n", split
         rows = site.run(a)

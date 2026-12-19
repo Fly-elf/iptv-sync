@@ -57,6 +57,8 @@ def serve() -> Iterator[Callable[[Responder], str]]:
                 if status == 204:
                     payload = b""
                 self.send_response(status)
+                if status == 302:
+                    self.send_header("Location", body)
                 mime = {".xml": "application/xml", ".m3u": "audio/x-mpegurl", ".m3u8": "application/vnd.apple.mpegurl"}
                 self.send_header("Content-Type", mime.get(self.path[self.path.rfind(".") :], "application/json"))
                 self.send_header("Content-Length", str(len(payload)))

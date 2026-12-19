@@ -24,8 +24,8 @@ def _docker(*args, timeout=30, check=True):
 
 
 @pytest.fixture(scope="session")
-def dispatcharr():
-    """Bootstrap once, including password login, then avoid the login rate limit."""
+def dispatcharr_container():
+    """Share one disposable container between the API and playback tests."""
     name = f"iptv-sync-test-{uuid.uuid4().hex}"
     try:
         _docker(
@@ -43,19 +43,25 @@ def dispatcharr():
             f"ghcr.io/dispatcharr/dispatcharr:{VERSION}",
             timeout=600,
         )
-        base = "http://" + _docker("port", name, "9191/tcp")
-        with pytest.MonkeyPatch.context() as env:
-            env.setenv("no_proxy", f"127.0.0.1,{HOST}")
-            env.delenv("DISPATCHARR_API_KEY", raising=False)
-            env.setenv("DISPATCHARR_USERNAME", "admin")
-            env.setenv("DISPATCHARR_PASSWORD", secrets.token_urlsafe(32))
-            auth = DispatcharrAuth(base)
-            auth.connect()
-            result = request(base, "POST", "/api/accounts/api-keys/generate/", auth.header, {}, timeout=15)
-            env.setenv("DISPATCHARR_API_KEY", result["key"])
-            yield base
+        yield name
     finally:
         _docker("rm", "--force", "--volumes", name, check=False)
+
+
+@pytest.fixture(scope="session")
+def dispatcharr(dispatcharr_container):
+    """Bootstrap once, including password login, then avoid the login rate limit."""
+    base = "http://" + _docker("port", dispatcharr_container, "9191/tcp")
+    with pytest.MonkeyPatch.context() as env:
+        env.setenv("no_proxy", f"127.0.0.1,{HOST}")
+        env.delenv("DISPATCHARR_API_KEY", raising=False)
+        env.setenv("DISPATCHARR_USERNAME", "admin")
+        env.setenv("DISPATCHARR_PASSWORD", secrets.token_urlsafe(32))
+        auth = DispatcharrAuth(base)
+        auth.connect()
+        result = request(base, "POST", "/api/accounts/api-keys/generate/", auth.header, {}, timeout=15)
+        env.setenv("DISPATCHARR_API_KEY", result["key"])
+        yield base
 
 
 @pytest.fixture

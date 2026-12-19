@@ -6,7 +6,7 @@
 - Checks each enabled index and probes its streams before refreshing. Skips failed playlists.
 - Creates a channel for each new reachable stream (number from tvg-chno when free, else from the playlist's first_number);
   same-name streams across playlists become failover streams of the existing channel.
-- Plays HLS channels whose audio is a separate playlist with ffmpeg, the others with streamlink.
+- Waits for separate HLS audio and video playlists to align before starting ffmpeg. Other HLS channels use streamlink.
 - Hides channels of disabled/invisible playlists and channels whose streams are all unreachable; unhides them when that
   changes; deletes channels left without streams.
 - Links EPG to new or unlinked channels using epg_by_id, normalised tvg-id, epg_by_name and display names.
@@ -23,6 +23,7 @@ import gzip
 import json
 import os
 import re
+import shlex
 import sys
 import time
 import urllib.error
@@ -49,15 +50,12 @@ HLS_PROFILE = (
     "--http-header User-Agent={userAgent} --ffmpeg-fout mpegts --stdout hls://{streamUrl} best",
 )
 AUTO_PROFILE = ("Streamlink best (auto)", "streamlink", "--ffmpeg-fout mpegts --stdout {streamUrl} best")
-# HLS with the audio in a playlist of its own: streamlink sometimes starts the two a segment apart, and a player that
-# analyses the first seconds (Jellyfin: 3) drops the late track for the whole session. ffmpeg aligns them; it also tries
-# a host's addresses in parallel. Streamlink stays the default: steadier through the ad breaks of Pluto and Samsung.
-# The long analysis costs nothing when the playlists agree; when a CDN serves one variant some segments behind the
-# others (Mediaset), the default 5 s see only that one and ffmpeg settles for it.
+# Jellyfin drops a track that starts outside its first three seconds of analysis. Give ffmpeg just the best
+# variant and its audio once their playlists agree. Dispatcharr runs the launcher inside its own container.
 SPLIT_PROFILE = (
     "FFmpeg (separate audio)",
-    "ffmpeg",
-    "-analyzeduration 20M -probesize 100M -user_agent {userAgent} -allowed_segment_extensions ALL -extension_picky 0 -i {streamUrl} -sn -dn -c copy -f mpegts pipe:1",
+    "python3",
+    f"-c {shlex.quote(Path(__file__).with_name('launch.py').read_text(encoding='utf-8'))} {{userAgent}} {{streamUrl}}",
 )
 FFMPEG_PROFILE = "FFmpeg"
 KEYS = {}
