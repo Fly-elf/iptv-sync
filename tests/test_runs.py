@@ -49,6 +49,7 @@ def test_failed_playlist_keeps_its_channels_and_streams(site, capsys, failure, r
     else:
         a = site.playlist("One", ("Other", "other", 9))
         del site.files["/One/other.m3u8"]
+    a += f'[playlist.audio_delay]\n"{site.url}/missing.m3u8" = 1\n'
     with pytest.raises(SystemExit) as result:
         site.run(a, site.playlist("Two", SPORT))
     assert result.value.code == 2
@@ -57,6 +58,25 @@ def test_failed_playlist_keeps_its_channels_and_streams(site, capsys, failure, r
     assert rows["News"] == before["News"]
     assert "Sport" in rows
     assert {s["name"] for s in sync.items("/api/channels/streams/")} == {"News", "Sport"}
+
+
+def test_unused_audio_delay(site, capsys):
+    """Warn for missing and reachable muxed URLs while leaving a successful run successful."""
+    muxed, separate, down, absent = (f"{site.url}/One/{tid}.m3u8" for tid in ("news.it", "sport.it", "down", "absent"))
+    section = site.playlist(
+        "One",
+        NEWS,
+        SPORT,
+        ("Down", "down", 8),
+        extra=f'[playlist.audio_delay]\n"{muxed}" = 1\n"{separate}" = 1\n"{down}" = 1\n"{absent}" = 1\n',
+    )
+    site.files["/One/sport.it.m3u8"] = b'#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="it",URI="a.m3u8"\n'
+    del site.files["/One/down.m3u8"]
+    disabled = site.playlist(
+        "Disabled", NEWS, enabled=False, extra=f'[playlist.audio_delay]\n"{site.url}/disabled.m3u8" = 1\n'
+    )
+    assert set(site.run(section, disabled)) == {"News", "Sport"}
+    assert capsys.readouterr().err.splitlines() == [f"audio delay unused: {absent}", f"audio delay unused: {muxed}"]
 
 
 def test_account_without_streams_is_skipped(site, capsys):

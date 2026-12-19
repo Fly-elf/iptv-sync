@@ -1,23 +1,28 @@
 """Whole runs shared by the fake and container suites."""
 
+import shlex
+
 import pytest
 
 from iptv_sync import dispatcharr_sync as sync
 from tests.fake import ACCOUNTS, CHANNELS, GUIDE, SOURCES, STREAMS
+
+PROFILES = "/api/core/streamprofiles/"
+SETTINGS = "/api/core/settings/"
 
 
 class Site:
     """Serve changeable provider data and run the synchroniser against a chosen API."""
 
     def __init__(self, base, config, monkeypatch):
-        """Record actual API writes, including transient changes."""
+        """Record writes to channels, profiles and settings, including transient changes."""
         self.files = {}
         self.config = config
         self.writes = []
         request = sync.api
 
         def record(method, path, *args, **kwargs):
-            if method != "GET" and path.startswith(CHANNELS):
+            if method != "GET" and path.startswith((CHANNELS, PROFILES, SETTINGS)):
                 self.writes.append((method, path))
             return request(method, path, *args, **kwargs)
 
@@ -87,18 +92,44 @@ class RunScenarios:
         split = b'#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="it",URI="a.m3u8"\n'
         site.files["/One/news.it.m3u8"] = split
         rows = site.run(a)
-        profiles = "/api/core/streamprofiles/"
         name, command, params = sync.SPLIT_PROFILE
-        ffmpeg = next(p["id"] for p in sync.items(profiles) if p["name"] == name)
+        ffmpeg = next(p["id"] for p in sync.items(PROFILES) if p["name"] == name)
         assert (rows["News"]["stream_profile_id"], rows["Sport"]["stream_profile_id"]) == (ffmpeg, None)
-        sync.api("PATCH", f"{profiles}{ffmpeg}/", {"command": "ffmpeg", "parameters": "-i {streamUrl}"})
+        profile_path = f"{PROFILES}{ffmpeg}/"
+        sync.api("PATCH", profile_path, {"command": "ffmpeg", "parameters": "-i {streamUrl}"})
         site.run(a)
-        restored = next(p for p in sync.items(profiles) if p["id"] == ffmpeg)
+        restored = next(p for p in sync.items(PROFILES) if p["id"] == ffmpeg)
         assert (restored["command"], restored["parameters"]) == (command, params)
-        assert site.writes == []
+        assert site.writes == [("PATCH", profile_path)]
         site.files["/One/news.it.m3u8"], site.files["/One/sport.it.m3u8"] = b"#EXTM3U\n", split
         rows = site.run(a)
         assert (rows["News"]["stream_profile_id"], rows["Sport"]["stream_profile_id"]) == (None, ffmpeg)
+
+    def test_audio_delay_and_proxy_settings(self, site):
+        """Store and remove the delay, preserving the other proxy keys and keeping repeats quiet."""
+        name, _, params = sync.SPLIT_PROFILE
+
+        def profile():
+            return next(p for p in sync.items(PROFILES) if p["name"] == name)
+
+        def proxy():
+            return next(s["value"] for s in sync.items(SETTINGS) if s["key"] == "proxy_settings")
+
+        before = proxy()
+        section = site.playlist("One", NEWS)
+        path = "/One/news.it.m3u8"
+        site.files[path] = b'#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="it",URI="a.m3u8"\n'
+        url = site.url + path
+        delayed = section + f'[playlist.audio_delay]\n"{url}" = 1.724\n'
+        site.run(delayed)
+        stored = profile()
+        assert shlex.split(stored["parameters"]) == [*shlex.split(params), f"1.724={url}"]
+        assert proxy() == {**before, "new_client_behind_seconds": 20}
+        site.run(delayed)
+        assert site.writes == []
+        site.run(section)
+        assert profile()["parameters"] == params
+        assert site.writes == [("PATCH", f"{PROFILES}{stored['id']}/")]
 
     def test_playlist_order(self, site):
         """Put the first playlist first, even when the fallback was imported earlier."""

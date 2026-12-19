@@ -239,12 +239,25 @@ def prune(playlists: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
     return [a["name"] for a in accounts], [s["name"] for s in epg]
 
 
-def _settings():
-    for name, command, params in (HLS_PROFILE, AUTO_PROFILE, SPLIT_PROFILE):
-        ensure("/api/core/streamprofiles/", name, {"command": command, "parameters": params, "is_active": True})
-    profiles = {p["name"]: p["id"] for p in items("/api/core/streamprofiles/")}
+def _split_profile(playlists):
+    delays = {url: seconds for p in playlists if p["enabled"] for url, seconds in p["audio_delay"].items()}
+    name, command, params = SPLIT_PROFILE
+    return name, command, " ".join([params, *(shlex.quote(f"{delays[url]}={url}") for url in sorted(delays))])
+
+
+def _settings(playlists):
+    path = "/api/core/streamprofiles/"
+    existing = {p["name"]: p for p in items(path)}
+    profiles = {name: p["id"] for name, p in existing.items()}
+    for name, command, params in (HLS_PROFILE, AUTO_PROFILE, _split_profile(playlists)):
+        body = {"command": command, "parameters": params, "is_active": True}
+        if name not in existing:
+            profiles[name] = api("POST", path, {"name": name, **body})["id"]
+        elif any(existing[name].get(k) != v for k, v in body.items()):
+            api("PATCH", f"{path}{profiles[name]}/", body)
     setting("stream_settings", default_stream_profile=profiles[HLS_PROFILE[0]])
     setting("system_settings", time_zone="Europe/Rome", preferred_region="it")
+    setting("proxy_settings", new_client_behind_seconds=20)
     return profiles
 
 
@@ -436,6 +449,17 @@ def _probe(playlists, results):
             print(f"{p['name']}: {sum(reachable)}/{len(reachable)} streams reachable")
             _check_targets(p, reachable)
     return streams, owners, up, separate
+
+
+def _warn_unused_delays(active, streams, owners, up, separate):
+    possible = {
+        (s["m3u_account"], s["url"])
+        for sid, s in streams.items()
+        if sid in separate or not up[sid] or not owners[sid]["probe"]
+    }
+    unused = {url for p in active for url in p["audio_delay"] if (p["account"]["id"], url) not in possible}
+    for url in sorted(unused):
+        print(f"audio delay unused: {url}", file=sys.stderr)
 
 
 @dataclass
@@ -677,12 +701,13 @@ def main() -> None:
     results = _prepare(playlists)
     if not _active(playlists) and any("failure" in p for p in playlists):
         _finish(playlists)
-    profiles = _settings()
+    profiles = _settings(playlists)
     removed, sources = prune(playlists)
     epg_ids = _accounts(playlists)
     _refresh(_active(playlists), epg_ids)
     streams, owners, up, separate = _probe(playlists, results)
     active = _active(playlists)
+    _warn_unused_delays(active, streams, owners, up, separate)
     failed = any("failure" in p for p in playlists)
     if failed and not active:
         _finish(playlists)

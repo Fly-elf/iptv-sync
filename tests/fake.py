@@ -43,6 +43,18 @@ class Dispatcharr:
         self._add("/api/core/streamprofiles/", name="FFmpeg")
         for key in ("stream_settings", "system_settings"):
             self._add("/api/core/settings/", key=key, value={})
+        self._add(
+            "/api/core/settings/",
+            key="proxy_settings",
+            value={
+                "buffering_timeout": 15,
+                "buffering_speed": 1.0,
+                "redis_chunk_ttl": 60,
+                "channel_shutdown_delay": 0,
+                "channel_init_grace_period": 60,
+                "channel_client_wait_period": 5,
+            },
+        )
 
     def _add(self, path, **fields):
         pk = next(self.ids)

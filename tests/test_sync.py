@@ -1,6 +1,7 @@
 """Tests for channel names, generated playlists and stream profiles."""
 
 import json
+import shlex
 
 import pytest
 
@@ -83,3 +84,18 @@ def test_profile_for(url: str, expected: int | None) -> None:
     profiles = {sync.AUTO_PROFILE[0]: 1, sync.FFMPEG_PROFILE: 2, sync.SPLIT_PROFILE[0]: 3}
     assert sync.profile_for(url, profiles) == expected
     assert sync.profile_for(url, profiles, separate_audio=True) == 3
+
+
+def test_split_profile_audio_delays() -> None:
+    """Keep the launch arguments and append exact URLs in order from enabled playlists."""
+    a = "https://example.test/a.m3u8?key=a=b&view=1"
+    b = "https://example.test/b.m3u8"
+    playlists = [
+        {"enabled": True, "audio_delay": {b: 2, a: 1.724}},
+        {"enabled": False, "audio_delay": {"https://example.test/c.m3u8": 1}},
+        {"enabled": True, "audio_delay": {b: 2}},
+    ]
+    name, command, params = sync._split_profile(playlists)
+    assert (name, command) == sync.SPLIT_PROFILE[:2]
+    assert shlex.split(params) == [*shlex.split(sync.SPLIT_PROFILE[2]), f"1.724={a}", f"2={b}"]
+    assert sync._split_profile(playlists[1:2]) == sync.SPLIT_PROFILE

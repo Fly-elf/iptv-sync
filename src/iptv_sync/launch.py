@@ -1,6 +1,6 @@
 """Start ffmpeg on the best HLS variant and its separate audio once their live playlists agree.
 
-Dispatcharr runs this source with python3 -c, followed by the user agent and stream URL.
+Dispatcharr runs this source with python3 -c, followed by the user agent, stream URL and optional seconds=URL pairs.
 ffmpeg starts three segments from each playlist's end and only corrects a gap of one.
 When run as a file, drop the script directory so its sibling http.py cannot shadow the standard library.
 """
@@ -121,7 +121,13 @@ def _serve(master):
             os._exit(1)
 
 
-def _main(agent, url):
+def _main(agent, url, *delays):
+    audio = []
+    for delay in delays:
+        seconds, _, address = delay.partition("=")
+        if address == url:
+            audio = ["-bsf:a", f"setts=ts=TS+{seconds}/TB"]
+            break
     try:
         url = _serve(_prepare(agent, url))
         options = []
@@ -129,7 +135,7 @@ def _main(agent, url):
         print(f"launch: {type(error).__name__}, using original stream", file=sys.stderr)
         options = ["-analyzeduration", "20M", "-probesize", "100M"]
     args = ["-user_agent", agent, "-allowed_segment_extensions", "ALL", "-extension_picky", "0", "-i", url]
-    os.execvp("ffmpeg", ["ffmpeg", *options, *args, "-sn", "-dn", "-c", "copy", "-f", "mpegts", "pipe:1"])
+    os.execvp("ffmpeg", ["ffmpeg", *options, *args, "-sn", "-dn", "-c", "copy", *audio, "-f", "mpegts", "pipe:1"])
 
 
 if __name__ == "__main__":

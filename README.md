@@ -7,10 +7,11 @@ playlist order. It deletes undeclared M3U accounts and XMLTV sources, except Dis
 HLS channels whose audio is a separate playlist play through ffmpeg, the others through streamlink.
 For separate audio, a launcher waits up to four seconds for the best variant and its audio to align so Jellyfin
 can detect both tracks at startup.
+Viewers who join a running channel start 20 seconds behind live to keep enough buffered data between segments.
 
 ## Usage
 
-Run `ghcr.io/fly-elf/iptv-sync:0.4.0` once per sync. The image supports amd64 and arm64, an arbitrary UID and a
+Run `ghcr.io/fly-elf/iptv-sync:0.5.0` once per sync. The image supports amd64 and arm64, an arbitrary UID and a
 read-only root filesystem. Mount `playlists.toml` read-only and use a writable XMLTV cache mount if Jellyfin cache
 clearing is enabled.
 
@@ -32,7 +33,7 @@ The sync checks incoming streams before refreshing accounts. It leaves skipped c
 streams in place on shared channels. A failed playlist alone cannot hide a shared channel. Dispatcharr manages
 its own stream expiry and background refreshes independently.
 
-### Guide matching
+### Playlist options
 
 The [Free-TV Italy example](examples/playlists.toml) lists all guide aliases. Each playlist can define its own.
 
@@ -42,11 +43,17 @@ The [Free-TV Italy example](examples/playlists.toml) lists all guide aliases. Ea
 
 [playlist.epg_by_id]
 "TV2000.va" = ["open-epg italy", "TV2000.it"]
+
+[playlist.audio_delay]
+"https://example.com/RAI2/Live.m3u8" = 1.724
 ```
 
 For new or unlinked channels the sync tries `epg_by_id`, the normalised `tvg-id`, `epg_by_name`, then display names
 if `epg_match_names = true`. A missing guide ID falls through to the next rule. Both tables must name a source in
 that playlist's `epg` table. There are no built-in aliases.
+
+The optional `[playlist.audio_delay]` table delays separate audio by more than 0 and up to 2.5 seconds per exact M3U
+stream URL, with no transcoding.
 
 ### Environment
 
@@ -85,4 +92,4 @@ uv run dispatcharr-sync
 ## Release
 
 Set the version in `pyproject.toml`, run `uv lock` and commit the release. Create and push a matching Git tag, such
-as `v0.4.0`. After the checks pass, GitHub Actions publishes `ghcr.io/fly-elf/iptv-sync:0.4.0`.
+as `v0.5.0`. After the checks pass, GitHub Actions publishes `ghcr.io/fly-elf/iptv-sync:0.5.0`.

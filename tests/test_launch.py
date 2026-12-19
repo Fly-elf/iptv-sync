@@ -160,6 +160,33 @@ def _args(url):
     ]
 
 
+@pytest.mark.parametrize("aligned", [True, False])
+@pytest.mark.parametrize("match", [True, False, None], ids=["matching", "non-matching", "no-delay"])
+def test_audio_delay_command(monkeypatch, aligned, match) -> None:
+    """Match the original URL and delay only audio on either launcher path."""
+    url = "https://example.test/live.m3u8?key=a=b&view=1"
+    master = "http://127.0.0.1:1234/master.m3u8"
+    calls = []
+
+    def prepare(*_):
+        if not aligned:
+            raise ValueError
+        return MASTER.encode()
+
+    monkeypatch.setattr(launch, "_prepare", prepare)
+    monkeypatch.setattr(launch, "_serve", lambda _: master)
+    monkeypatch.setattr(launch.os, "execvp", lambda *args: calls.append(args))
+    delays = [] if match is None else [f"1.724={url if match else url + '0'}"]
+    launch._main(AGENT, url, *delays)
+
+    args = _args(master if aligned else url)
+    if match:
+        args[-3:-3] = ["-bsf:a", "setts=ts=TS+1.724/TB"]
+    if not aligned:
+        args[:0] = ["-analyzeduration", "20M", "-probesize", "100M"]
+    assert calls == [("ffmpeg", ["ffmpeg", *args])]
+
+
 def test_launch(serve, run_launcher) -> None:
     """Follow redirects, check both playlists concurrently and serve the reduced master just once."""
     requests = {}

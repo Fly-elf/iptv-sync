@@ -6,7 +6,7 @@ from typing import Any
 
 _REQUIRED = {"name", "enabled", "user_agent", "first_number"}
 _FLAGS = {"enabled", "visible", "probe", "epg_match_names"}
-_TABLES = {"epg", "epg_by_id", "epg_by_name"}
+_TABLES = {"epg", "epg_by_id", "epg_by_name", "audio_delay"}
 _INDEX = {"mjh", "region", "stream"}
 
 
@@ -35,6 +35,11 @@ def _validate(p):
     for key in _TABLES:
         if not isinstance(p.setdefault(key, {}), dict):
             raise TypeError(f"{key} must be a table")
+    for url, seconds in p["audio_delay"].items():
+        if not _text(url) or "{" in url or "}" in url:
+            raise ValueError(f"audio_delay.{url!r} must be a non-empty one-line URL without braces")
+        if type(seconds) not in (int, float) or not 0 < seconds <= 2.5:
+            raise ValueError(f"audio_delay.{url!r} must be a number of seconds above 0 and up to 2.5")
     for name, url in p["epg"].items():
         if not _text(name) or not _text(url):
             raise ValueError("epg requires source names and URLs")
@@ -65,11 +70,15 @@ def load(path: Path) -> list[dict[str, Any]]:
     if not isinstance(playlists, list) or not playlists:
         raise SystemExit(f"{path}: expected at least one [[playlist]]")
     names = set()
+    delays = {}
     for i, p in enumerate(playlists, 1):
         if not isinstance(p, dict):
             raise SystemExit(f"{path}: expected [[playlist]] at entry {i}")
         try:
             _validate(p)
+            for url, seconds in p["audio_delay"].items():
+                if delays.setdefault(url, seconds) != seconds:
+                    raise ValueError(f"audio_delay.{url!r} conflicts with an earlier playlist")
         except (ValueError, TypeError) as error:
             raise SystemExit(f"{path}: playlist {i}: {error}") from None
         if p["name"] in names:

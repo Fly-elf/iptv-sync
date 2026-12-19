@@ -66,14 +66,13 @@ def _live(files, lag, seconds):
     return respond
 
 
-def _gap(container, command):
+def _starts(container, command):
     data = subprocess.run(["docker", "exec", container, *command], capture_output=True, check=True, timeout=30)
     probe = ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,start_time", "-of", "json", "pipe:0"]
     result = subprocess.run(
         ["docker", "exec", "-i", container, *probe], input=data.stdout, capture_output=True, check=True, timeout=10
     )
-    starts = {s["codec_type"]: float(s["start_time"]) for s in json.loads(result.stdout)["streams"]}
-    return starts["audio"] - starts["video"]
+    return {s["codec_type"]: float(s["start_time"]) for s in json.loads(result.stdout)["streams"]}
 
 
 @pytest.mark.parametrize(
@@ -86,8 +85,25 @@ def test_first_timestamps(dispatcharr_container, serve, hls, lag, seconds, previ
     command = shlex.split(PREVIOUS) if previous else [SPLIT_PROFILE[1], *shlex.split(SPLIT_PROFILE[2])]
     command[command.index("{userAgent}")] = AGENT
     command[command.index("{streamUrl}")] = base + "/master.m3u8"
-    gap = _gap(dispatcharr_container, command)
+    starts = _starts(dispatcharr_container, command)
+    gap = starts["audio"] - starts["video"]
     if previous:
         assert gap < -2.5
     else:
         assert abs(gap) < 0.5
+
+
+def test_audio_delay_timestamps(dispatcharr_container, serve, hls) -> None:
+    """Shift the first audio timestamp by the configured delay and leave video in place."""
+
+    def starts(delay):
+        base = serve(_live(hls, 0, 0), "0.0.0.0").replace("127.0.0.1", HOST)
+        url = base + "/master.m3u8"
+        command = [SPLIT_PROFILE[1], *shlex.split(SPLIT_PROFILE[2])[:2], AGENT, url]
+        if delay:
+            command.append(f"{delay}={url}")
+        return _starts(dispatcharr_container, command)
+
+    before, after = starts(0), starts(1.724)
+    assert after["audio"] - before["audio"] == pytest.approx(1.724, abs=0.1)
+    assert after["video"] == before["video"]
