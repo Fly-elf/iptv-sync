@@ -1,3 +1,5 @@
+"""Probe IPTV streams concurrently."""
+
 import asyncio
 import ssl
 from collections import defaultdict
@@ -7,8 +9,9 @@ import aiohttp
 import certifi
 
 
-async def probe(targets: list[tuple[str, str]], per_host: int = 2, limit: int = 64, timeout: float = 10,
-                retry_delay: float = 5) -> list[bool]:
+async def probe(
+    targets: list[tuple[str, str]], per_host: int = 2, limit: int = 64, timeout: float = 10, retry_delay: float = 5
+) -> list[bool]:
     """Reachability (HTTP < 400) of each (url, user_agent), checked concurrently.
 
     At most `per_host` requests per hostname and `limit` overall run at once (shared servers throttle bursts of new
@@ -20,8 +23,10 @@ async def probe(targets: list[tuple[str, str]], per_host: int = 2, limit: int = 
     """
     result: dict[int, bool | None] = {}
     tls = ssl.create_default_context(cafile=certifi.where())
-    async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=0, ssl=tls),
-                                     timeout=aiohttp.ClientTimeout(connect=timeout, sock_read=timeout)) as session:
+    async with aiohttp.ClientSession(
+        connector=aiohttp.TCPConnector(limit=0, ssl=tls),
+        timeout=aiohttp.ClientTimeout(connect=timeout, sock_read=timeout),
+    ) as session:
         await _pass(session, targets, range(len(targets)), result, per_host, limit)
         if retry := [i for i, ok in result.items() if ok is None]:
             await asyncio.sleep(retry_delay)

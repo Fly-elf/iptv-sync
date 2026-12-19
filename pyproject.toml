@@ -1,8 +1,10 @@
 [project]
 name = "iptv-sync"
-version = "0.1.0"
+version = "0.2.0"
 description = "Sync Dispatcharr channels with IPTV playlists and probe stream reachability"
 readme = "README.md"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 authors = [
     { name = "Fly", email = "78255474+Fly-elf@users.noreply.github.com" }
 ]
@@ -22,5 +24,15 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "pytest>=9.0.3",
     "ruff>=0.17.5",
 ]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+extend-select = ["D", "I", "N"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"

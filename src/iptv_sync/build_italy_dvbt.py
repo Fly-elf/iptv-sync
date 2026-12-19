@@ -8,6 +8,7 @@ Usage:
     uv run build-italy-dvbt ~/iptv           # writes ~/iptv/italy_dvbt.m3u8
 Prints the XMLTV URLs to configure as guide providers (e.g. Jellyfin > Live TV > XMLTV).
 """
+
 import gzip
 import re
 import sys
@@ -18,8 +19,7 @@ from pathlib import Path
 MD_URL = "https://raw.githubusercontent.com/Free-TV/IPTV/refs/heads/master/lists/italy.md"
 M3U_URL = "https://raw.githubusercontent.com/Free-TV/IPTV/refs/heads/master/playlists/playlist_italy.m3u8"
 EPGSHARE_IT = "https://epgshare01.online/epgshare01/epg_ripper_IT1.xml.gz"
-OPEN_EPG_IT2 = "https://www.open-epg.com/files/italy2.xml.gz"
-OPEN_EPG_IT3 = "https://www.open-epg.com/files/italy3.xml.gz"
+OPEN_EPG_IT = "https://www.open-epg.com/files/italy.xml.gz"
 SECTION = "National DVB-T"
 GROUP = "Italy - National DVB-T"
 
@@ -39,17 +39,19 @@ EPGSHARE_ALIASES = {
 
 # Free-TV tvg-id -> (source, id), tried when epgshare01 has no programmes for the channel
 OPEN_EPG_FALLBACKS = {
-    "TV2000.va": (OPEN_EPG_IT3, "TV2000.it"),
-    "AlmaTV.it": (OPEN_EPG_IT3, "Alma TV.it"),
-    "DonnaTV.it": (OPEN_EPG_IT3, "DonnaTv.it"),
-    "QVC.it": (OPEN_EPG_IT3, "QVC.it"),
-    "Radio105TV.it": (OPEN_EPG_IT3, "Radio 105.it"),
-    "RDSSocialTV.it": (OPEN_EPG_IT2, "Rds Social Tv.it"),
-    "RaiScuola.it": (OPEN_EPG_IT2, "Rai Scuola.it"),
+    "TV2000.va": (OPEN_EPG_IT, "TV2000.it"),
+    "AlmaTV.it": (OPEN_EPG_IT, "AlmaTV.it"),
+    "DonnaTV.it": (OPEN_EPG_IT, "DonnaTv.it"),
+    "QVC.it": (OPEN_EPG_IT, "QVC.it"),
+    "Radio105TV.it": (OPEN_EPG_IT, "Radio105.it"),
+    "RDSSocialTV.it": (OPEN_EPG_IT, "RdsSocialTv.it"),
+    "RaiScuola.it": (OPEN_EPG_IT, "RaiScuola.it"),
+    "RadioMonteCarloTV.it": (OPEN_EPG_IT, "RadioMonteCarlo.it"),
 }
 
 
 def fetch(url: str) -> bytes:
+    """Download a guide or playlist and decompress gzip data."""
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(req, timeout=60) as r:
         data = r.read()
@@ -84,8 +86,9 @@ def section_entries(md: str, m3u: str, title: str) -> list[tuple[str, str]]:
 
 
 def build(out_dir: Path) -> None:
+    """Write the national DVB-T playlist and report its guide sources."""
     entries = section_entries(fetch(MD_URL).decode(), fetch(M3U_URL).decode(), SECTION)
-    guides = {url: channels_with_programmes(url) for url in (EPGSHARE_IT, OPEN_EPG_IT3, OPEN_EPG_IT2)}
+    guides = {url: channels_with_programmes(url) for url in (EPGSHARE_IT, OPEN_EPG_IT)}
 
     rows, seen, used, dropped = [], set(), [], []
     for extinf, url in entries:
@@ -119,4 +122,5 @@ def build(out_dir: Path) -> None:
 
 
 def main() -> None:
+    """Build the playlist in the requested directory or the working directory."""
     build(Path(sys.argv[1]).expanduser() if len(sys.argv) > 1 else Path.cwd())

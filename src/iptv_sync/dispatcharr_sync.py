@@ -11,10 +11,12 @@
 - Links EPG to channels that have none: tvg-id aliases from build_italy_dvbt, exact tvg-id, epg_by_name, names.
 - Refreshes the Jellyfin guide when channels changed (if JELLYFIN_API_KEY is set).
 
-Environment: DISPATCHARR_API_KEY, optional JELLYFIN_API_KEY; DISPATCHARR_URL, JELLYFIN_URL, IPTV_PLAYLISTS and
+Environment: DISPATCHARR_API_KEY or DISPATCHARR_USERNAME and DISPATCHARR_PASSWORD, optional JELLYFIN_API_KEY.
+DISPATCHARR_URL, JELLYFIN_URL, IPTV_PLAYLISTS and
 JELLYFIN_XMLTV_DIR default to the iptv-sync compose service's network and mounts.
     docker compose run --rm iptv-sync      # from the Jellyfin service dir; run by ./update
 """
+
 import asyncio
 import gzip
 import json
@@ -25,69 +27,106 @@ import tomllib
 import urllib.error
 import urllib.request
 import uuid
+from collections.abc import Callable
+from http.client import HTTPException
 from pathlib import Path
+from typing import Any
 
 from iptv_sync import build_italy_dvbt
+from iptv_sync.auth import DispatcharrAuth
 from iptv_sync.probe import probe
 
 DISPATCHARR = os.environ.get("DISPATCHARR_URL", "http://dispatcharr:9191")
 JELLYFIN = os.environ.get("JELLYFIN_URL", "http://jellyfin:8096")
 PLAYLISTS_FILE = Path(os.environ.get("IPTV_PLAYLISTS", "/app/playlists.toml"))
 XMLTV_DIR = Path(os.environ.get("JELLYFIN_XMLTV_DIR", "/jellyfin-cache/xmltv"))
-HLS_PROFILE = ("Streamlink best (HLS)", "--http-header User-Agent={userAgent} --ffmpeg-fout mpegts --stdout hls://{streamUrl} best")
+HLS_PROFILE = (
+    "Streamlink best (HLS)",
+    "--http-header User-Agent={userAgent} --ffmpeg-fout mpegts --stdout hls://{streamUrl} best",
+)
 AUTO_PROFILE = ("Streamlink best (auto)", "--ffmpeg-fout mpegts --stdout {streamUrl} best")
 FFMPEG_PROFILE = "FFmpeg"
 KEYS = {}
+DISPATCHARR_AUTH: DispatcharrAuth
 
 
-def api(method, path, body=None, base=DISPATCHARR, files=None):
-    """JSON request, or multipart when `files` is given. Example: api("PATCH", "/api/m3u/accounts/2/", {...}, files={"file": ("a.m3u", b"...")})"""
-    header, value = KEYS[base]
-    headers = {header: value, "Content-Type": "application/json"}
+def api(
+    method: str,
+    path: str,
+    body: dict[str, Any] | None = None,
+    base: str = DISPATCHARR,
+    files: dict[str, tuple[str, bytes]] | None = None,
+) -> Any:
+    """Send a JSON request, or multipart when `files` is given."""
+    headers = {"Content-Type": "application/json"}
     data = json.dumps(body).encode() if body is not None else None
     if files:
         boundary = uuid.uuid4().hex
-        parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode() for k, v in body.items()]
-        parts += [f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"; filename="{fn}"\r\n'
-                  f"Content-Type: application/octet-stream\r\n\r\n".encode() + content + b"\r\n" for k, (fn, content) in files.items()]
+        parts = [
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+            for k, v in body.items()
+        ]
+        parts += [
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"; filename="{fn}"\r\n'
+            f"Content-Type: application/octet-stream\r\n\r\n".encode()
+            + content
+            + b"\r\n"
+            for k, (fn, content) in files.items()
+        ]
         data = b"".join(parts) + f"--{boundary}--\r\n".encode()
         headers["Content-Type"] = f"multipart/form-data; boundary={boundary}"
-    req = urllib.request.Request(base + path, method=method, data=data, headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=300) as r:
-            res = r.read()
-    except urllib.error.HTTPError as e:
-        raise SystemExit(f"{method} {path}: HTTP {e.code} {e.read()[:500].decode(errors='replace')}")
-    return json.loads(res) if res else None
+    auth = DISPATCHARR_AUTH if base == DISPATCHARR else None
+    service = "Dispatcharr" if auth is not None else "Jellyfin"
+    for attempt in range(2):
+        try:
+            req = urllib.request.Request(base + path, method=method, data=data, headers=headers)
+            header = auth.header if auth is not None else KEYS[base]
+            if header is not None:
+                req.add_header(*header)
+            with urllib.request.urlopen(req, timeout=300) as r:
+                res = r.read()
+            return json.loads(res) if res else None
+        except urllib.error.HTTPError as error:
+            error.close()
+            if attempt == 0 and error.code == 401 and auth is not None and auth.sign_in():
+                continue
+            raise SystemExit(f"{service} API {method}: HTTP {error.code}") from None
+        except OSError, HTTPException:
+            raise SystemExit(f"{service} API {method}: connection error") from None
+        except ValueError:
+            raise SystemExit(f"{service} API {method}: invalid response") from None
 
 
-def items(path):
-    """All rows of a Dispatcharr list endpoint, paginated or not. Example: items("/api/epg/sources/")"""
+def items(path: str) -> list[dict[str, Any]]:
+    """Return all rows of a Dispatcharr list endpoint, following pagination."""
     res = api("GET", path + ("&" if "?" in path else "?") + "page_size=1000")
     if isinstance(res, list):
         return res
     out = res["results"]
     while res.get("next"):
-        res = api("GET", res["next"][res["next"].index("/api/"):])
+        res = api("GET", res["next"][res["next"].index("/api/") :])
         out += res["results"]
     return out
 
 
-def ensure(path, name, body, files=None):
-    """Create or update the object called `name`. Example: ensure("/api/core/useragents/", "rainet", {...})"""
+def ensure(
+    path: str, name: str, body: dict[str, Any], files: dict[str, tuple[str, bytes]] | None = None
+) -> dict[str, Any]:
+    """Create or update the object called `name`."""
     found = next((o for o in items(path) if o["name"] == name), None)
     if found:
         return api("PATCH", f"{path}{found['id']}/", body, files=files)
     return api("POST", path, {"name": name, **body}, files=files)
 
 
-def setting(key, **changes):
+def setting(key: str, **changes: Any) -> None:
+    """Update the requested Dispatcharr settings when their values differ."""
     s = next(o for o in api("GET", "/api/core/settings/") if o["key"] == key)
     if any(s["value"].get(k) != v for k, v in changes.items()):
         api("PATCH", f"/api/core/settings/{s['id']}/", {"value": {**s["value"], **changes}})
 
 
-def wait(path, ids, what, refresh=None):
+def wait(path: str, ids: set[int], what: str, refresh: Callable[[int], Any] | None = None) -> None:
     """Wait until the given M3U accounts / EPG sources finish refreshing.
 
     `refresh(id)` is called once for each one found never refreshed ("idle", e.g. just re-enabled) or "pending_setup".
@@ -107,42 +146,52 @@ def wait(path, ids, what, refresh=None):
     raise SystemExit(f"{what}: timeout {st}")
 
 
-def fetch(url):
+def fetch(url: str) -> bytes:
+    """Download a playlist index and decompress gzip data."""
     with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=120) as r:
         data = r.read()
     return gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data
 
 
-def mjh_m3u(p):
+def mjh_m3u(p: dict[str, Any]) -> bytes:
     """M3U built from an i.mjh.nz channel index, numbered from first_number in the provider's order."""
     channels = json.loads(fetch(p["mjh"]))["regions"][p["region"]]["channels"]
     lines = ["#EXTM3U"]
     for i, (cid, c) in enumerate(sorted(channels.items(), key=lambda kv: kv[1].get("chno") or 0)):
         name = c["name"].replace(",", " ")
-        lines += [(f'#EXTINF:-1 tvg-id="{cid}" tvg-chno="{p["first_number"] + i}" tvg-logo="{c.get("logo", "")}" '
-                   f'group-title="{c.get("group", "")}",{name}'), p["stream"].format(id=cid)]
+        lines += [
+            (
+                f'#EXTINF:-1 tvg-id="{cid}" tvg-chno="{p["first_number"] + i}" tvg-logo="{c.get("logo", "")}" '
+                f'group-title="{c.get("group", "")}",{name}'
+            ),
+            p["stream"].format(id=cid),
+        ]
     return ("\n".join(lines) + "\n").encode()
 
 
-def clean(name):
+def clean(name: str) -> str:
+    """Remove playlist annotations and tidy spacing in a channel name."""
     name = re.sub(r"[Ⓐ-ⓩ]|\(\d+p\)|\[[^\]]*\]", "", name)
     return re.sub(r"\s+", " ", name).strip()
 
 
-def norm(s):
+def norm(s: str) -> str:
+    """Keep only lowercase ASCII letters and digits."""
     return re.sub(r"[^a-z0-9]", "", s.lower())
 
 
-def merge_key(name):
-    """Channels with the same key are one channel. Example: merge_key("La 7") == merge_key("La7 HD") == "la7"."""
+def merge_key(name: str) -> str:
+    """Return the common key for channel names such as La 7 and La7 HD."""
     return norm(re.sub(r"\s+(italy|hd)$", "", name, flags=re.IGNORECASE))
 
 
-def name_key(s):
+def name_key(s: str) -> str:
+    """Normalise a channel or guide name for EPG matching."""
     return norm(re.sub(r"^it:\s*|\bitaly\b", "", s.lower().replace("`", "'")))
 
 
-def profile_for(url, profiles):
+def profile_for(url: str, profiles: dict[str, int]) -> int | None:
+    """Pick a stream profile override for the URL, if one applies."""
     if re.search(r"youtu|twitch\.tv|\.mpd", url):
         return profiles[AUTO_PROFILE[0]]
     if re.search(r"\.(mp4|wmv)$", url):
@@ -150,8 +199,16 @@ def profile_for(url, profiles):
     return None
 
 
-def load_playlists():
-    playlists = tomllib.loads(PLAYLISTS_FILE.read_text())["playlist"]
+def load_playlists() -> list[dict[str, Any]]:
+    """Read the playlist configuration and fill in optional defaults."""
+    try:
+        playlists = tomllib.loads(PLAYLISTS_FILE.read_text()).get("playlist")
+    except OSError:
+        raise SystemExit(f"{PLAYLISTS_FILE}: cannot read playlists file") from None
+    except ValueError:
+        raise SystemExit(f"{PLAYLISTS_FILE}: invalid playlists file") from None
+    if not playlists:
+        raise SystemExit(f"{PLAYLISTS_FILE}: no playlists, refusing to delete every account")
     for p in playlists:
         p.setdefault("visible", True)
         p.setdefault("probe", True)
@@ -160,10 +217,11 @@ def load_playlists():
     return playlists
 
 
-def prune(playlists):
-    """Delete the M3U accounts and XMLTV EPG sources not declared in playlists.toml (the system `custom` account is locked
-    and kept). Their streams cascade away; the channels left without streams are deleted later in the run.
-    Example: prune([{"name": "Free-TV Italy", "epg": {...}}]) -> (["FMHY"], ["FMHY"])"""
+def prune(playlists: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
+    """Delete undeclared M3U accounts and XMLTV sources, keeping the locked custom account.
+
+    The deletion cascades to streams. The run removes channels left without streams.
+    """
     if not playlists:
         raise SystemExit(f"{PLAYLISTS_FILE}: no playlists, refusing to delete every account")
     names = {p["name"] for p in playlists}
@@ -177,20 +235,15 @@ def prune(playlists):
     return [a["name"] for a in accounts], [s["name"] for s in epg]
 
 
-def main():
-    KEYS[DISPATCHARR] = ("X-API-Key", os.environ["DISPATCHARR_API_KEY"])
+def main() -> None:
+    """Synchronise the configured playlists and refresh the optional Jellyfin guide."""
+    global DISPATCHARR_AUTH
+    DISPATCHARR_AUTH = DispatcharrAuth(DISPATCHARR)
     if jf_key := os.environ.get("JELLYFIN_API_KEY"):
         KEYS[JELLYFIN] = ("Authorization", f'MediaBrowser Token="{jf_key}"')
     playlists = load_playlists()
 
-    for _ in range(60):
-        try:
-            api("GET", "/api/core/settings/")
-            break
-        except (OSError, ValueError):
-            time.sleep(5)
-    else:
-        raise SystemExit("Dispatcharr API not reachable")
+    DISPATCHARR_AUTH.connect()
 
     # Static configuration.
     for name, params in (HLS_PROFILE, AUTO_PROFILE):
@@ -203,42 +256,84 @@ def main():
     # Playlists: M3U accounts and EPG sources.
     epg_ids = {}
     for p in playlists:
-        ua = (next((u for u in items("/api/core/useragents/") if u["user_agent"] == p["user_agent"]), None)
-              or api("POST", "/api/core/useragents/", {"name": p["name"], "user_agent": p["user_agent"], "is_active": True}))
-        body = {"account_type": "STD", "user_agent": ua["id"], "refresh_interval": 24, "hash_key": "name,tvg_id,m3u_id",
-                "auto_enable_new_groups_live": True} | ({"is_active": True} if p["enabled"] else {})
+        ua = next((u for u in items("/api/core/useragents/") if u["user_agent"] == p["user_agent"]), None) or api(
+            "POST", "/api/core/useragents/", {"name": p["name"], "user_agent": p["user_agent"], "is_active": True}
+        )
+        body = {
+            "account_type": "STD",
+            "user_agent": ua["id"],
+            "refresh_interval": 24,
+            "hash_key": "name,tvg_id,m3u_id",
+            "auto_enable_new_groups_live": True,
+        } | ({"is_active": True} if p["enabled"] else {})
         if "m3u" in p:
             p["account"] = ensure("/api/m3u/accounts/", p["name"], {**body, "server_url": p["m3u"]})
         elif p["enabled"]:
             # A fresh file name each time: Dispatcharr deletes the previous file after saving the new one.
             upload = {"file": (f"{norm(p['name'])}-{int(time.time())}.m3u", mjh_m3u(p))}
-            p["account"] = ensure("/api/m3u/accounts/", p["name"], {k: str(v).lower() if isinstance(v, bool) else v
-                                                                     for k, v in body.items()}, files=upload)
+            p["account"] = ensure(
+                "/api/m3u/accounts/",
+                p["name"],
+                {k: str(v).lower() if isinstance(v, bool) else v for k, v in body.items()},
+                files=upload,
+            )
         else:
             p["account"] = next((a for a in items("/api/m3u/accounts/") if a["name"] == p["name"]), None)
         for n, u in p["epg"].items():
-            epg_ids[n] = ensure("/api/epg/sources/", n, {"source_type": "xmltv", "url": u, "refresh_interval": 24,
-                                                         "is_active": p["enabled"]})["id"]
+            epg_ids[n] = ensure(
+                "/api/epg/sources/",
+                n,
+                {"source_type": "xmltv", "url": u, "refresh_interval": 24, "is_active": p["enabled"]},
+            )["id"]
 
     active = [p for p in playlists if p["enabled"]]
     for p in active:
         api("POST", f"/api/m3u/refresh/{p['account']['id']}/")
     time.sleep(5)
-    wait("/api/m3u/accounts/", {p["account"]["id"] for p in active}, "M3U", refresh=lambda i: api("POST", f"/api/m3u/refresh/{i}/"))
+    wait(
+        "/api/m3u/accounts/",
+        {p["account"]["id"] for p in active},
+        "M3U",
+        refresh=lambda i: api("POST", f"/api/m3u/refresh/{i}/"),
+    )
 
     # Groups (group-title) found before auto-enabling was set stay disabled and import no streams: enable them, refresh again.
     regroup = []
     for acc in items("/api/m3u/accounts/"):
-        if acc["id"] in {p["account"]["id"] for p in active} and (off := [g for g in acc["channel_groups"] if not g["enabled"]]):
-            api("PATCH", f"/api/m3u/accounts/{acc['id']}/group-settings/", {"group_settings": [
-                {k: g[k] for k in ("channel_group", "auto_channel_sync", "auto_sync_channel_start", "auto_sync_channel_end",
-                                   "custom_properties")} | {"enabled": True} for g in off]})
+        if acc["id"] in {p["account"]["id"] for p in active} and (
+            off := [g for g in acc["channel_groups"] if not g["enabled"]]
+        ):
+            api(
+                "PATCH",
+                f"/api/m3u/accounts/{acc['id']}/group-settings/",
+                {
+                    "group_settings": [
+                        {
+                            k: g[k]
+                            for k in (
+                                "channel_group",
+                                "auto_channel_sync",
+                                "auto_sync_channel_start",
+                                "auto_sync_channel_end",
+                                "custom_properties",
+                            )
+                        }
+                        | {"enabled": True}
+                        for g in off
+                    ]
+                },
+            )
             api("POST", f"/api/m3u/refresh/{acc['id']}/")
             regroup.append(acc["id"])
     if regroup:
         time.sleep(5)
         wait("/api/m3u/accounts/", set(regroup), "M3U")
-    wait("/api/epg/sources/", {epg_ids[n] for p in active for n in p["epg"]}, "EPG", refresh=lambda i: api("POST", "/api/epg/import/", {"id": i}))
+    wait(
+        "/api/epg/sources/",
+        {epg_ids[n] for p in active for n in p["epg"]},
+        "EPG",
+        refresh=lambda i: api("POST", "/api/epg/import/", {"id": i}),
+    )
 
     # Streams and reachability, probed concurrently across all playlists.
     by_account = {p["account"]["id"]: p for p in playlists if p["account"]}
@@ -316,7 +411,11 @@ def main():
             number = float(p["first_number"])
             while number in used_numbers:
                 number += 1
-        ch = api("POST", "/api/channels/channels/from-stream/", {"stream_id": s["id"], "channel_number": number, "name": name})
+        ch = api(
+            "POST",
+            "/api/channels/channels/from-stream/",
+            {"stream_id": s["id"], "channel_number": number, "name": name},
+        )
         used_numbers.add(number)
         if (pid := profile_for(s["url"], profiles)) is not None:
             ch = api("PATCH", f"/api/channels/channels/{ch['id']}/", {"stream_profile_id": pid})
@@ -359,7 +458,9 @@ def main():
             name = next((n for n, u in p["epg"].items() if u == src), None)
             if (d := epgdata.get((name, eid))) is not None:
                 return d["id"]
-        if (alias := build_italy_dvbt.EPGSHARE_ALIASES.get(tid)) and (d := epgdata.get(("epgshare01 IT1", alias))) is not None:
+        if (alias := build_italy_dvbt.EPGSHARE_ALIASES.get(tid)) and (
+            d := epgdata.get(("epgshare01 IT1", alias))
+        ) is not None:
             return d["id"]
         for src in p["epg"]:
             for (s, eid), d in epgdata.items():
@@ -374,8 +475,11 @@ def main():
                         return d["id"]
         return None
 
-    assoc = [{"channel_id": c["id"], "epg_data_id": did} for c in channels
-             if "playlist" in c and c["playlist"]["enabled"] and not c.get("epg_data_id") and (did := epg_for(c))]
+    assoc = [
+        {"channel_id": c["id"], "epg_data_id": did}
+        for c in channels
+        if "playlist" in c and c["playlist"]["enabled"] and not c.get("epg_data_id") and (did := epg_for(c))
+    ]
     if assoc:
         api("POST", "/api/channels/channels/batch-set-epg/", {"associations": assoc})
     # Sources only parse programmes of mapped channels; new channels get their EPG on creation when the tvg-id matches.
@@ -403,17 +507,27 @@ def main():
         mine = [c for c in channels if any(playlist_of(sid) is p for sid in c["streams"])]
         first = sum(1 for c in mine if c.get("playlist") is p)
         state = "enabled" if p["visible"] else "enabled, hidden from Jellyfin"
-        print(f"{p['name']} ({state}): streams in {len(mine)} channels ({first} as main stream, {len(mine) - first} as fallback)")
+        print(
+            f"{p['name']} ({state}): streams in {len(mine)} channels ({first} as main stream, {len(mine) - first} as fallback)"
+        )
         if p["name"] in created:
             print(f"  created ({len(created[p['name']])}): {', '.join(created[p['name']])}")
-    for label, names in (("merged", merged), ("fallback streams added", failover), ("deleted", deleted), ("hidden", hidden), ("unhidden", unhidden)):
+    for label, names in (
+        ("merged", merged),
+        ("fallback streams added", failover),
+        ("deleted", deleted),
+        ("hidden", hidden),
+        ("unhidden", unhidden),
+    ):
         if names:
             print(f"{label} ({len(names)}): {', '.join(names)}")
     print(f"unreachable streams without channel: {skipped}, EPG newly linked: {len(assoc)}")
     if cleaned:
         print(f"unused channel groups deleted: {cleaned['groups']}, unused logos deleted: {cleaned['logos']}")
 
-    if (created or merged or failover or deleted or hidden or unhidden or assoc or removed_sources) and JELLYFIN in KEYS:
+    if (
+        created or merged or failover or deleted or hidden or unhidden or assoc or removed_sources
+    ) and JELLYFIN in KEYS:
         # Jellyfin reuses its downloaded XMLTV until it expires: drop it so the refresh sees the new channels and EPG.
         for f in XMLTV_DIR.glob("*.xml"):
             f.unlink()
