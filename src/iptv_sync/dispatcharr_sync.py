@@ -52,10 +52,12 @@ AUTO_PROFILE = ("Streamlink best (auto)", "streamlink", "--ffmpeg-fout mpegts --
 # HLS with the audio in a playlist of its own: streamlink sometimes starts the two a segment apart, and a player that
 # analyses the first seconds (Jellyfin: 3) drops the late track for the whole session. ffmpeg aligns them; it also tries
 # a host's addresses in parallel. Streamlink stays the default: steadier through the ad breaks of Pluto and Samsung.
+# The long analysis costs nothing when the playlists agree; when a CDN serves one variant some segments behind the
+# others (Mediaset), the default 5 s see only that one and ffmpeg settles for it.
 SPLIT_PROFILE = (
     "FFmpeg (separate audio)",
     "ffmpeg",
-    "-user_agent {userAgent} -allowed_segment_extensions ALL -extension_picky 0 -i {streamUrl} -sn -dn -c copy -f mpegts pipe:1",
+    "-analyzeduration 20M -probesize 100M -user_agent {userAgent} -allowed_segment_extensions ALL -extension_picky 0 -i {streamUrl} -sn -dn -c copy -f mpegts pipe:1",
 )
 FFMPEG_PROFILE = "FFmpeg"
 KEYS = {}
